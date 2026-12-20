@@ -1,11 +1,19 @@
 # Repo Security Guard
 
-A localhost-only web dashboard built with **Python 3.12 stdlib** (zero extra packages needed) to audit every GitHub repository you own for:
+A localhost-only web dashboard built with **Python 3.12 stdlib** (zero extra packages needed) to audit owned GitHub repositories using the **CodeMender MCP Server** from [`avnit/Lab07-codemender-deploy-02`](https://github.com/avnit/Lab07-codemender-deploy-02), with an optional built-in quick scanner fallback.
 
-1. **Hardcoded secrets** — AWS keys, GitHub tokens, Google/OpenAI/Anthropic/Stripe/Slack/SendGrid/npm/PyPI/HF tokens, private keys, JWTs, database URIs with embedded credentials, and generic secret assignments. Matched secrets are **redacted** before display or export.
-2. **Risky code patterns** — `eval`/`exec`, `new Function`, `subprocess(..., shell=True)`, `os.system`, unsafe `yaml.load`/`pickle`, disabled TLS verification, SQL string interpolation, weak hashing (MD5/SHA-1), DOM XSS sinks, wildcard CORS, `DEBUG = True`, `chmod 777`, `pull_request_target`, `0.0.0.0` binds.
-3. **Repository hygiene** — committed `.env` files, private keys/certificates, credential JSONs, `.tfstate`, DB dumps, missing `.gitignore`, missing JS lockfiles, and missing `SECURITY.md` on public repos.
-4. **Dependency vulnerabilities** — parses `package.json`, `package-lock.json`, `requirements.txt`, `go.mod`, and `Cargo.lock`, queries [OSV.dev](https://osv.dev) in batches (with offline fallback heuristics), and flags unpinned wildcard specs.
+## Scan Engines
+
+### 1. CodeMender MCP (default)
+Connects over Streamable HTTP (`/mcp`) to your deployed `codemender-mcp` service (Cloud Run, GKE, or local kind port-forward):
+- **Health check** (`GET /healthz`)
+- **Dispatch scans** (`cm_find`) across explicit target repos (e.g. `avnit/Lab07-codemender-deploy-02`) or auto-discovered owned GitHub repos
+- **Poll progress** (`cm_job_status`) and **ingest findings** (`cm_list_findings`)
+- **Browse existing BigQuery findings** without launching new jobs
+- **Triage actions** directly in the finding detail drawer: `cm_validate` (sandbox exploitability check), `cm_fix` (generate patch PR), and `cm_get_finding` (refresh patch diff & PR URL)
+
+### 2. Built-in quick scanner (optional fallback)
+Lightweight offline/direct GitHub API scanner for secrets (redacted), risky code patterns, repo hygiene, and dependency CVEs (OSV.dev).
 
 ## Run
 
@@ -14,23 +22,17 @@ cd C:\Users\abamb\.gemini\antigravity\scratch\repo-security-guard
 python server.py
 ```
 
-Open `http://127.0.0.1:8765` in your browser. Click **Load sample report** to preview the UI without a token, or enter a GitHub Personal Access Token to scan your real owned repos.
-
-## Recommended GitHub Token Scope
-
-- **Fine-grained PAT:** Repository access = *All repositories* (or selected), Permissions → **Contents: Read-only** and **Metadata: Read-only**.
-- **Classic PAT:** `public_repo` (public only) or `repo` (public + private).
+Open `http://127.0.0.1:8765` in your browser.
 
 ## Security Design
 
 - Binds strictly to `127.0.0.1` (configurable via `PORT` env var).
-- Personal Access Token is held strictly in memory for the scan thread, never written to disk, never logged, and cleared from the DOM input after submission.
-- CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and same-origin POST validation are enforced.
-- All dynamic UI rendering uses `textContent` / safe DOM nodes (no `innerHTML`).
-- Exported CSV cells neutralize formula injection (`=`, `+`, `-`, `@`).
+- GitHub PAT and `CM_MCP_AUTH_TOKEN` stay strictly in memory for the request/session, never written to disk, logged, or placed in `localStorage`.
+- CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and same-origin POST validation.
+- Safe DOM rendering (`textContent`, zero `innerHTML`) and CSV formula-injection neutralization.
 
 ## Tests
 
 ```powershell
-python -m unittest test_scanner.py -v
+python -m unittest discover -v
 ```

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Repo Security Guard — GitHub Repository Audit</title>
+  <title>Repo Security Guard — CodeMender &amp; GitHub Audit</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1>Repo Security Guard</h1>
-          <p class="subtitle">Localhost scanner for owned GitHub repositories</p>
+          <p class="subtitle">CodeMender MCP dashboard for owned GitHub repositories</p>
         </div>
       </div>
 
@@ -38,16 +38,85 @@
         <div>
           <h2 id="setup-heading">Scan your GitHub repositories</h2>
           <p class="muted">
-            Checks every repository you own for hardcoded secrets, risky code patterns, committed sensitive files, and vulnerable dependencies.
-            Your Personal Access Token is used strictly in memory for the scan and never written to disk or logged.
+            Dispatches deep vulnerability scans via the <strong>CodeMender MCP Server</strong>
+            (from <code>avnit/Lab07-codemender-deploy-02</code>), with sandbox exploitability verification
+            (<code>cm_validate</code>) and auto-fix PRs (<code>cm_fix</code>). Tokens stay strictly in memory.
           </p>
         </div>
         <button type="button" id="btn-demo" class="btn btn-secondary">Load sample report</button>
       </div>
 
       <form id="scan-form" novalidate>
+        <!-- Engine picker -->
+        <fieldset class="engine-tabs" role="radiogroup" aria-label="Scan engine">
+          <label class="engine-option">
+            <input type="radio" name="engine" value="codemender" id="engine-cm" checked>
+            <span>
+              <strong>CodeMender MCP</strong>
+              <small>Uses deployed <code>codemender-mcp</code> (<code>cm_find</code>, <code>cm_validate</code>, <code>cm_fix</code>)</small>
+            </span>
+          </label>
+          <label class="engine-option">
+            <input type="radio" name="engine" value="local" id="engine-local">
+            <span>
+              <strong>Built-in quick scanner</strong>
+              <small>Offline regex/hygiene/OSV fallback (no GCP required)</small>
+            </span>
+          </label>
+        </fieldset>
+
+        <!-- CodeMender fields -->
+        <div id="cm-fields">
+          <div class="field-group">
+            <label for="cm-url-input">CodeMender MCP Server URL</label>
+            <div class="input-row">
+              <input
+                id="cm-url-input"
+                type="url"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://codemender-mcp-xxxx.run.app or http://localhost:8080"
+                aria-describedby="cm-url-help cm-health-msg"
+              >
+              <button type="button" id="btn-cm-test" class="btn btn-secondary">Test connection</button>
+              <button type="button" id="btn-cm-load" class="btn btn-secondary">Load existing findings</button>
+            </div>
+            <p id="cm-url-help" class="field-help">
+              Accepts your Cloud Run <code>codemender-mcp</code> URL or local port-forwarded endpoint (<code>/mcp</code> is appended automatically).
+            </p>
+            <p id="cm-health-msg" class="health-msg" role="status" hidden></p>
+          </div>
+
+          <div class="two-col">
+            <div class="field-group">
+              <label for="cm-token-input">CodeMender Auth Token (optional)</label>
+              <div class="input-row">
+                <input
+                  id="cm-token-input"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="CM_MCP_AUTH_TOKEN (leave blank if unauthenticated)"
+                >
+                <button type="button" id="btn-toggle-cm-token" class="btn btn-secondary" aria-label="Show CodeMender token">Show</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="cm-repos-input">Target repositories (optional if GitHub PAT is set)</label>
+              <textarea
+                id="cm-repos-input"
+                rows="2"
+                spellcheck="false"
+                placeholder="avnit/Lab07-codemender-deploy-02&#10;owner/another-repo"
+              ></textarea>
+              <p class="field-help">Leave blank to auto-discover all owned GitHub repos using the PAT below.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- GitHub PAT -->
         <div class="field-group">
-          <label for="token-input">GitHub Personal Access Token</label>
+          <label for="token-input" id="token-label">GitHub Personal Access Token (optional if target repos listed above)</label>
           <div class="input-row">
             <input
               id="token-input"
@@ -57,18 +126,18 @@
               spellcheck="false"
               placeholder="github_pat_... or ghp_..."
               aria-describedby="token-help token-error"
-              required
             >
             <button type="button" id="btn-toggle-token" class="btn btn-secondary" aria-label="Show token">Show</button>
           </div>
           <p id="token-help" class="field-help">
-            Recommended fine-grained token scope: <strong>Repository permissions → Contents: Read-only</strong> and <strong>Metadata: Read-only</strong> (or classic <code>repo</code> scope to include private repos).
+            Fine-grained scope: <strong>Metadata: Read-only</strong> (plus <strong>Contents: Read-only</strong> when using the built-in quick scanner).
           </p>
           <p id="token-error" class="field-error" role="alert" hidden></p>
         </div>
 
-        <fieldset class="options-grid">
-          <legend>Security checks</legend>
+        <!-- Local scanner check toggles -->
+        <fieldset id="local-checks" class="options-grid" hidden>
+          <legend>Built-in quick scanner checks</legend>
           <label class="check-tile">
             <input type="checkbox" id="chk-secrets" checked>
             <span>
@@ -120,18 +189,18 @@
             </div>
             <div class="field-compact">
               <label for="max-repos">Max repositories</label>
-              <input id="max-repos" type="number" min="1" max="200" value="50">
+              <input id="max-repos" type="number" min="1" max="100" value="25">
             </div>
-            <div class="field-compact">
-              <label for="max-files">Max files per repo</label>
+            <div class="field-compact" id="max-files-wrap" hidden>
+              <label for="max-files">Max files per repo (local)</label>
               <input id="max-files" type="number" min="10" max="250" value="80">
             </div>
           </div>
         </details>
 
         <div class="form-actions">
-          <button type="submit" id="btn-start" class="btn btn-primary">Start security scan</button>
-          <span class="privacy-note">Secrets matched during scanning are masked before leaving the backend.</span>
+          <button type="submit" id="btn-start" class="btn btn-primary">Run CodeMender scan</button>
+          <span class="privacy-note">Tokens are never written to disk, logged, or stored in browser storage.</span>
         </div>
       </form>
     </section>
@@ -150,7 +219,7 @@
       <div class="progress-top">
         <div>
           <span class="status-dot" aria-hidden="true"></span>
-          <strong id="progress-phase">Authenticating with GitHub…</strong>
+          <strong id="progress-phase">Connecting to CodeMender MCP…</strong>
           <p id="progress-detail" class="muted">Preparing repository list</p>
         </div>
         <div class="progress-actions">
@@ -183,8 +252,8 @@
     <!-- Results dashboard -->
     <section id="results-panel" hidden>
       <div id="demo-banner" class="demo-banner" hidden>
-        <span><strong>Sample report:</strong> Showing mock repositories and redacted fake findings so you can explore the interface.</span>
-        <button type="button" id="btn-demo-connect" class="btn btn-secondary btn-sm">Scan my real repos</button>
+        <span><strong>Sample report:</strong> Showing mock repositories, redacted fake findings, and a sample CodeMender <code>CM-0001</code> patch preview.</span>
+        <button type="button" id="btn-demo-connect" class="btn btn-secondary btn-sm">Connect CodeMender</button>
       </div>
 
       <div class="results-header">
@@ -237,8 +306,7 @@
         <div>
           <h3>No security issues detected</h3>
           <p class="muted">
-            Every scanned file passed the enabled secret, pattern, hygiene, and dependency checks.
-            Note: automated pattern scanning is a strong baseline, not a substitute for branch protection, secret scanning alerts, and manual code review.
+            Every scanned repository returned zero findings. Continue enforcing branch protection, secret scanning alerts, and regular CodeMender audits.
           </p>
         </div>
       </div>
@@ -288,6 +356,7 @@
             </select>
             <select id="filter-category" aria-label="Filter by category">
               <option value="all">All categories</option>
+              <option value="codemender">CodeMender</option>
               <option value="secrets">Secrets</option>
               <option value="patterns">Code patterns</option>
               <option value="hygiene">Repo hygiene</option>
@@ -330,12 +399,19 @@
           <div><dt>Visibility</dt><dd id="d-visibility"></dd></div>
           <div><dt>Rule ID</dt><dd id="d-rule"></dd></div>
           <div><dt>Category</dt><dd id="d-category"></dd></div>
+          <div id="d-cm-id-wrap" hidden><dt>Finding ID</dt><dd id="d-cm-id" class="mono"></dd></div>
+          <div id="d-cm-status-wrap" hidden><dt>CodeMender status</dt><dd id="d-cm-status"></dd></div>
           <div class="full"><dt>File &amp; line</dt><dd id="d-location"></dd></div>
         </dl>
 
         <div class="detail-section">
-          <h4>Matched snippet (redacted)</h4>
+          <h4>Details / matched snippet</h4>
           <pre id="d-snippet" class="code-box"></pre>
+        </div>
+
+        <div id="d-patch-wrap" class="detail-section" hidden>
+          <h4>CodeMender generated patch (diff)</h4>
+          <pre id="d-patch" class="code-box"></pre>
         </div>
 
         <div class="detail-section">
@@ -343,15 +419,23 @@
           <p id="d-rec" class="rec-box"></p>
         </div>
 
+        <div id="d-cm-actions" class="cm-actions" hidden>
+          <button type="button" id="btn-cm-validate" class="btn btn-secondary btn-sm">Validate exploitability</button>
+          <button type="button" id="btn-cm-fix" class="btn btn-primary btn-sm">Generate fix PR</button>
+          <button type="button" id="btn-cm-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+        </div>
+        <p id="d-cm-feedback" class="field-help" role="status" hidden></p>
+
         <div class="drawer-footer">
           <a id="d-link" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
+          <a id="d-pr-link" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>View fix PR</a>
         </div>
       </div>
     </div>
   </aside>
 
   <footer class="footer">
-    <p>Runs locally on <code>127.0.0.1</code> with Python stdlib. Matched secrets are always redacted before display or export.</p>
+    <p>Runs locally on <code>127.0.0.1</code> with Python stdlib. Powered by CodeMender MCP (<code>avnit/Lab07-codemender-deploy-02</code>) with optional offline quick scanner.</p>
   </footer>
 
   <script type="module" src="/app.js"></script>

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+import codemender_client
 import scanner
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -98,6 +99,314 @@ def _fetch_blob_text(owner: str, repo: str, sha: str, token: str, max_bytes: int
             return None
         return raw.decode("utf-8", errors="replace")
     return str(encoded)
+
+
+def _run_codemender_scan_job(job_id: str, config: dict[str, Any]) -> None:
+    cm_url = str(config.get("codemender_url") or "").strip()
+    cm_token = str(config.get("codemender_token") or "").strip()
+    gh_token = str(config.get("token") or "").strip()
+    explicit_repos_raw = str(config.get("repos_list") or "").strip()
+    include_private = bool(config.get("include_private", True))
+    include_forks = bool(config.get("include_forks", False))
+    include_archived = bool(config.get("include_archived", False))
+    max_repos = max(1, min(100, int(config.get("max_repos", 25))))
+    repo_filter = str(config.get("repo_filter") or "").strip().lower()
+    job_timeout = max(60, min(1800, int(config.get("job_timeout_seconds", 600))))
+
+    try:
+        health = codemender_client.health_check(cm_url, auth_token=cm_token)
+        base_url = health["base_url"]
+        _update_job(
+            job_id,
+            phase="Connected to CodeMender MCP",
+            account=health.get("project") or "CodeMender MCP",
+        )
+
+        # Build target repository list from either explicit input or GitHub PAT
+        targets: list[dict[str, Any]] = []
+        login = "CodeMender"
+
+        if explicit_repos_raw:
+            tokens = [
+                t.strip()
+                for t in explicit_repos_raw.replace(",", "\n").splitlines()
+                if t.strip()
+            ]
+            for raw in tokens[:max_repos]:
+                norm = codemender_client._normalize_repo_name(raw)
+                if not norm:
+                    continue
+                name = norm.split("/")[-1]
+                targets.append({
+                    "name": name,
+                    "full_name": norm,
+                    "visibility": "unknown",
+                    "default_branch": "main",
+                    "language": "—",
+                    "updated_at": "",
+                    "html_url": f"https://github.com/{norm}" if "/" in norm else "",
+                })
+            login = f"CodeMender ({len(targets)} target repos)"
+        elif gh_token:
+            user, headers = _github_get(f"{GITHUB_API_BASE}/user", gh_token)
+            login = user.get("login", "unknown")
+            rate_remaining = headers.get("x-ratelimit-remaining")
+            _update_job(
+                job_id,
+                phase="Listing owned GitHub repositories",
+                account=login,
+                rate_remaining=int(rate_remaining) if rate_remaining and rate_remaining.isdigit() else None,
+            )
+            next_url: str | None = f"{GITHUB_API_BASE}/user/repos?affiliation=owner&sort=updated&per_page=100"
+            while next_url and len(targets) < max_repos:
+                if _is_cancelled(job_id):
+                    _update_job(job_id, status="cancelled", phase="Scan cancelled", finished_at=_utc_now())
+                    return
+                page, pheaders = _github_get(next_url, gh_token)
+                for r in page or []:
+                    if not include_private and r.get("private"):
+                        continue
+                    if not include_forks and r.get("fork"):
+                        continue
+                    if not include_archived and r.get("archived"):
+                        continue
+                    if repo_filter and repo_filter not in str(r.get("name", "")).lower():
+                        continue
+                    targets.append({
+                        "name": r["name"],
+                        "full_name": r["full_name"],
+                        "visibility": "private" if r.get("private") else "public",
+                        "default_branch": r.get("default_branch") or "main",
+                        "language": r.get("language") or "—",
+                        "updated_at": r.get("pushed_at") or r.get("updated_at") or "",
+                        "html_url": r.get("html_url", ""),
+                    })
+                    if len(targets) >= max_repos:
+                        break
+                next_url = _parse_next_link(pheaders.get("link", ""))
+        else:
+            raise codemender_client.CodeMenderError(
+                "Provide either target repositories (owner/repo) or a GitHub Personal Access Token to list your owned repos."
+            )
+
+        _update_job(
+            job_id,
+            total_repos=len(targets),
+            completed_repos=0,
+            phase=f"Dispatching CodeMender scans for {len(targets)} repo(s)" if targets else "No matching repositories found",
+        )
+
+        all_findings: list[dict[str, Any]] = []
+        repo_summaries: list[dict[str, Any]] = []
+
+        for idx, t in enumerate(targets, start=1):
+            if _is_cancelled(job_id):
+                summary, avg_score = _summarize_all_findings(all_findings, repo_summaries)
+                _update_job(
+                    job_id,
+                    status="cancelled",
+                    phase="Scan cancelled",
+                    finished_at=_utc_now(),
+                    result={
+                        "account": login,
+                        "engine": "codemender",
+                        "codemender_url": base_url,
+                        "is_demo": False,
+                        "generated_at": _utc_now(),
+                        "checks": {"codemender": True},
+                        "average_score": avg_score,
+                        "repos": repo_summaries,
+                        "findings": all_findings,
+                        "summary": summary,
+                    },
+                )
+                return
+
+            full_name = t["full_name"]
+            _update_job(job_id, current_repo=full_name, phase=f"Running CodeMender cm_find on {full_name} ({idx}/{len(targets)})")
+            repo_findings: list[dict[str, Any]] = []
+            repo_status = "scanned"
+            repo_note = ""
+
+            try:
+                job = codemender_client.cm_find(base_url, full_name, auth_token=cm_token)
+                cm_job_id = str(job.get("job_id") or "")
+                cm_state = str(job.get("status") or "").upper()
+                if not cm_job_id:
+                    raise codemender_client.CodeMenderError(f"cm_find did not return a job_id for {full_name}.")
+
+                deadline = time.time() + job_timeout
+                while cm_state not in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                    if _is_cancelled(job_id):
+                        break
+                    if time.time() > deadline:
+                        repo_status = "timeout"
+                        repo_note = f"CodeMender job {cm_job_id} still running (timed out waiting)."
+                        _append_warning(job_id, f"{full_name}: {repo_note}")
+                        break
+                    _update_job(
+                        job_id,
+                        phase=f"CodeMender scanning {full_name} — {cm_state or 'RUNNING'} ({idx}/{len(targets)})",
+                    )
+                    time.sleep(5)
+                    st = codemender_client.cm_job_status(base_url, cm_job_id, auth_token=cm_token)
+                    cm_state = str(st.get("status") or "").upper()
+                    if cm_state == "FAILED":
+                        repo_status = "error"
+                        repo_note = str(st.get("error") or f"CodeMender job {cm_job_id} failed.")
+                        _append_warning(job_id, f"{full_name}: {repo_note}")
+                        break
+
+                if cm_state == "SUCCEEDED":
+                    raw_rows = codemender_client.cm_list_findings(
+                        base_url, scan_job_id=cm_job_id, limit=200, auth_token=cm_token
+                    )
+                    if not raw_rows:
+                        raw_rows = codemender_client.cm_list_findings(
+                            base_url, repo=full_name, limit=200, auth_token=cm_token
+                        )
+                    repo_findings = [
+                        codemender_client.normalize_finding(
+                            row,
+                            repo_fallback=full_name,
+                            visibility=t["visibility"],
+                            branch_fallback=t["default_branch"],
+                        )
+                        for row in raw_rows
+                    ]
+                    repo_note = f"CodeMender job {cm_job_id}"
+            except codemender_client.CodeMenderError as exc:
+                repo_status = "error"
+                repo_note = str(exc)
+                _append_warning(job_id, f"{full_name}: {repo_note}")
+
+            repo_findings.sort(
+                key=lambda f: (scanner.SEVERITY_ORDER.get(f["severity"], 9), f["file"], f["line"] or 0)
+            )
+            counts, score = codemender_client.summarize_codemender_repo(repo_findings)
+            repo_summaries.append({
+                "name": t["name"],
+                "full_name": full_name,
+                "visibility": t["visibility"],
+                "default_branch": t["default_branch"],
+                "language": t["language"],
+                "updated_at": t["updated_at"],
+                "url": t["html_url"],
+                "status": repo_status,
+                "note": repo_note,
+                "files_scanned": 0,
+                "score": score,
+                "counts": counts,
+            })
+            all_findings.extend(repo_findings)
+            summary, _ = _summarize_all_findings(all_findings, repo_summaries)
+            _update_job(
+                job_id,
+                completed_repos=idx,
+                findings_count=len(all_findings),
+                live_summary=summary,
+            )
+
+        all_findings.sort(
+            key=lambda f: (scanner.SEVERITY_ORDER.get(f["severity"], 9), f["repo"], f["file"], f["line"] or 0)
+        )
+        repo_summaries.sort(key=lambda x: (x["score"], -x["counts"]["total"], x["full_name"].lower()))
+        summary, avg_score = _summarize_all_findings(all_findings, repo_summaries)
+
+        _update_job(
+            job_id,
+            status="completed",
+            phase="CodeMender scan complete",
+            current_repo="",
+            finished_at=_utc_now(),
+            result={
+                "account": login,
+                "engine": "codemender",
+                "codemender_url": base_url,
+                "is_demo": False,
+                "generated_at": _utc_now(),
+                "checks": {"codemender": True},
+                "average_score": avg_score,
+                "repos": repo_summaries,
+                "findings": all_findings,
+                "summary": summary,
+            },
+        )
+    except codemender_client.CodeMenderError as exc:
+        _update_job(job_id, status="failed", phase="CodeMender scan failed", error=str(exc), finished_at=_utc_now())
+    except urllib.error.HTTPError as exc:
+        msg = (
+            "GitHub rejected the Personal Access Token (401)."
+            if exc.code == 401
+            else f"GitHub API request failed (HTTP {exc.code})."
+        )
+        _update_job(job_id, status="failed", phase="CodeMender scan failed", error=msg, finished_at=_utc_now())
+    except Exception as exc:
+        _update_job(
+            job_id,
+            status="failed",
+            phase="CodeMender scan failed",
+            error=f"Unexpected error ({type(exc).__name__}).",
+            finished_at=_utc_now(),
+        )
+
+
+def _summarize_all_findings(
+    findings: list[dict[str, Any]],
+    repo_summaries: list[dict[str, Any]],
+) -> tuple[dict[str, int], int]:
+    counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "total": len(findings)}
+    for f in findings:
+        sev = f.get("severity", "medium")
+        if sev in counts:
+            counts[sev] += 1
+    avg = round(sum(r["score"] for r in repo_summaries) / len(repo_summaries)) if repo_summaries else 100
+    return counts, avg
+
+
+def _load_existing_codemender_report(cm_url: str, cm_token: str, repo_filter: str = "") -> dict[str, Any]:
+    health = codemender_client.health_check(cm_url, auth_token=cm_token)
+    base_url = health["base_url"]
+    raw_rows = codemender_client.cm_list_findings(
+        base_url, repo=repo_filter.strip(), limit=200, auth_token=cm_token
+    )
+    findings = [codemender_client.normalize_finding(row, visibility="unknown") for row in raw_rows]
+    by_repo: dict[str, list[dict[str, Any]]] = {}
+    for f in findings:
+        by_repo.setdefault(f["repo"], []).append(f)
+
+    repo_summaries = []
+    for full_name, rf in by_repo.items():
+        counts, score = codemender_client.summarize_codemender_repo(rf)
+        repo_summaries.append({
+            "name": full_name.split("/")[-1],
+            "full_name": full_name,
+            "visibility": "unknown",
+            "default_branch": "main",
+            "language": "—",
+            "updated_at": "",
+            "url": f"https://github.com/{full_name}" if "/" in full_name else "",
+            "status": "loaded",
+            "note": "Loaded from CodeMender BigQuery",
+            "files_scanned": 0,
+            "score": score,
+            "counts": counts,
+        })
+    findings.sort(key=lambda f: (scanner.SEVERITY_ORDER.get(f["severity"], 9), f["repo"], f["file"], f["line"] or 0))
+    repo_summaries.sort(key=lambda x: (x["score"], -x["counts"]["total"], x["full_name"].lower()))
+    summary, avg_score = _summarize_all_findings(findings, repo_summaries)
+    return {
+        "account": health.get("project") or "CodeMender BigQuery",
+        "engine": "codemender",
+        "codemender_url": base_url,
+        "is_demo": False,
+        "generated_at": _utc_now(),
+        "checks": {"codemender": True},
+        "average_score": avg_score,
+        "repos": repo_summaries,
+        "findings": findings,
+        "summary": summary,
+    }
 
 
 def _run_scan_job(job_id: str, token: str, config: dict[str, Any]) -> None:
@@ -414,6 +723,12 @@ def _build_demo_result() -> dict[str, Any]:
             "snippet": "const rows = await db.query(`SELECT * FROM invoices WHERE id = ${req.params.id}`);",
             "recommendation": "Use parameterized queries / prepared statements ($1, ?) instead of interpolating user input into SQL.",
             "url": "https://github.com/octo-dev/payments-api/blob/main/src/db/invoices.ts#L61",
+            "engine": "codemender",
+            "finding_id": "CM-0001",
+            "status": "VERIFIED",
+            "cwe_id": "CWE-89",
+            "patch": "--- a/src/db/invoices.ts\n+++ b/src/db/invoices.ts\n@@ -60,2 +60,2 @@\n-const rows = await db.query(`SELECT * FROM invoices WHERE id = ${req.params.id}`);\n+const rows = await db.query('SELECT * FROM invoices WHERE id = $1', [req.params.id]);",
+            "pr_url": "",
         },
         {
             "repo": "octo-dev/ml-pipeline",
@@ -621,6 +936,72 @@ class SecurityGuardHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"result": _build_demo_result(), "warnings": []})
             return
 
+        if route == "/api/codemender/health":
+            try:
+                body = self._read_json()
+                health = codemender_client.health_check(
+                    str(body.get("codemender_url") or ""),
+                    auth_token=str(body.get("codemender_token") or ""),
+                )
+            except codemender_client.CodeMenderError as exc:
+                self._send_json(502, {"error": str(exc)})
+                return
+            except Exception:
+                self._send_json(400, {"error": "Invalid JSON payload."})
+                return
+            self._send_json(200, {"ok": True, "health": health})
+            return
+
+        if route == "/api/codemender/findings":
+            try:
+                body = self._read_json()
+                report = _load_existing_codemender_report(
+                    str(body.get("codemender_url") or ""),
+                    str(body.get("codemender_token") or ""),
+                    str(body.get("repo_filter") or ""),
+                )
+            except codemender_client.CodeMenderError as exc:
+                self._send_json(502, {"error": str(exc)})
+                return
+            except Exception:
+                self._send_json(400, {"error": "Invalid JSON payload."})
+                return
+            self._send_json(200, {"result": report, "warnings": []})
+            return
+
+        if route == "/api/codemender/action":
+            try:
+                body = self._read_json()
+                action = str(body.get("action") or "").strip().lower()
+                cm_url = str(body.get("codemender_url") or "")
+                cm_token = str(body.get("codemender_token") or "")
+                finding_id = str(body.get("finding_id") or "").strip()
+                job_id = str(body.get("job_id") or "").strip()
+                if action == "validate":
+                    res = codemender_client.cm_validate(cm_url, finding_id, auth_token=cm_token)
+                elif action == "fix":
+                    res = codemender_client.cm_fix(
+                        cm_url,
+                        finding_id,
+                        patch_mode=str(body.get("patch_mode") or "pr"),
+                        auth_token=cm_token,
+                    )
+                elif action == "get":
+                    res = codemender_client.cm_get_finding(cm_url, finding_id, auth_token=cm_token)
+                elif action == "status":
+                    res = codemender_client.cm_job_status(cm_url, job_id, auth_token=cm_token)
+                else:
+                    self._send_json(400, {"error": "Unsupported CodeMender action."})
+                    return
+            except codemender_client.CodeMenderError as exc:
+                self._send_json(502, {"error": str(exc)})
+                return
+            except Exception:
+                self._send_json(400, {"error": "Invalid JSON payload."})
+                return
+            self._send_json(200, {"ok": True, "data": res})
+            return
+
         if route == "/api/scan/cancel":
             try:
                 body = self._read_json()
@@ -642,22 +1023,41 @@ class SecurityGuardHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(400, {"error": "Invalid JSON payload."})
                 return
+            engine = str(body.get("engine") or "codemender").strip().lower()
             token = str(body.get("token") or "").strip()
-            if len(token) < 12:
-                self._send_json(400, {"error": "Please enter a valid GitHub Personal Access Token."})
-                return
+            if engine == "codemender":
+                cm_url = str(body.get("codemender_url") or "").strip()
+                if not cm_url:
+                    self._send_json(400, {"error": "Please enter your CodeMender MCP server URL."})
+                    return
+                if not str(body.get("repos_list") or "").strip() and len(token) < 12:
+                    self._send_json(
+                        400,
+                        {"error": "Enter either target repositories (owner/repo) or a GitHub PAT to discover your repos."},
+                    )
+                    return
+                target_fn = _run_codemender_scan_job
+                target_args = None
+                initial_phase = "Connecting to CodeMender MCP"
+            else:
+                if len(token) < 12:
+                    self._send_json(400, {"error": "Please enter a valid GitHub Personal Access Token."})
+                    return
+                target_fn = _run_scan_job
+                target_args = None
+                initial_phase = "Authenticating with GitHub"
 
             job_id = secrets.token_hex(12)
             with JOBS_LOCK:
-                # Keep memory tidy: drop finished jobs beyond 10
                 if len(JOBS) > 10:
                     oldest = [k for k, v in JOBS.items() if v.get("status") != "running"]
                     for k in oldest[: len(JOBS) - 10]:
                         JOBS.pop(k, None)
                 JOBS[job_id] = {
                     "job_id": job_id,
+                    "engine": engine,
                     "status": "running",
-                    "phase": "Authenticating with GitHub",
+                    "phase": initial_phase,
                     "account": "",
                     "current_repo": "",
                     "completed_repos": 0,
@@ -673,7 +1073,10 @@ class SecurityGuardHandler(BaseHTTPRequestHandler):
                     "result": None,
                 }
 
-            worker = threading.Thread(target=_run_scan_job, args=(job_id, token, body), daemon=True)
+            if engine == "codemender":
+                worker = threading.Thread(target=target_fn, args=(job_id, body), daemon=True)
+            else:
+                worker = threading.Thread(target=target_fn, args=(job_id, token, body), daemon=True)
             worker.start()
             self._send_json(202, {"job_id": job_id})
             return
