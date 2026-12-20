@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Repo Security Guard — GitHub Repository Audit</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Repo Security Guard</h1>
+          <p class="subtitle">Localhost scanner for owned GitHub repositories</p>
+        </div>
+      </div>
+
+      <div class="topbar-meta">
+        <span class="badge-local" title="Server binds to 127.0.0.1 only; tokens stay in memory only">127.0.0.1 · Local only</span>
+        <button type="button" id="btn-new-scan" class="btn btn-ghost-light" hidden>New scan</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container">
+    <!-- Connection / Scan Setup -->
+    <section id="setup-panel" class="card setup-card" aria-labelledby="setup-heading">
+      <div class="setup-header">
+        <div>
+          <h2 id="setup-heading">Scan your GitHub repositories</h2>
+          <p class="muted">
+            Checks every repository you own for hardcoded secrets, risky code patterns, committed sensitive files, and vulnerable dependencies.
+            Your Personal Access Token is used strictly in memory for the scan and never written to disk or logged.
+          </p>
+        </div>
+        <button type="button" id="btn-demo" class="btn btn-secondary">Load sample report</button>
+      </div>
+
+      <form id="scan-form" novalidate>
+        <div class="field-group">
+          <label for="token-input">GitHub Personal Access Token</label>
+          <div class="input-row">
+            <input
+              id="token-input"
+              name="token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="github_pat_... or ghp_..."
+              aria-describedby="token-help token-error"
+              required
+            >
+            <button type="button" id="btn-toggle-token" class="btn btn-secondary" aria-label="Show token">Show</button>
+          </div>
+          <p id="token-help" class="field-help">
+            Recommended fine-grained token scope: <strong>Repository permissions → Contents: Read-only</strong> and <strong>Metadata: Read-only</strong> (or classic <code>repo</code> scope to include private repos).
+          </p>
+          <p id="token-error" class="field-error" role="alert" hidden></p>
+        </div>
+
+        <fieldset class="options-grid">
+          <legend>Security checks</legend>
+          <label class="check-tile">
+            <input type="checkbox" id="chk-secrets" checked>
+            <span>
+              <strong>Hardcoded secrets</strong>
+              <small>API keys, tokens, private keys, DB URLs (redacted)</small>
+            </span>
+          </label>
+          <label class="check-tile">
+            <input type="checkbox" id="chk-patterns" checked>
+            <span>
+              <strong>Risky code patterns</strong>
+              <small>eval/exec, SQL/shell injection, weak crypto, CORS *</small>
+            </span>
+          </label>
+          <label class="check-tile">
+            <input type="checkbox" id="chk-hygiene" checked>
+            <span>
+              <strong>Repo hygiene</strong>
+              <small>.env, key files, missing .gitignore &amp; lockfiles</small>
+            </span>
+          </label>
+          <label class="check-tile">
+            <input type="checkbox" id="chk-deps" checked>
+            <span>
+              <strong>Dependencies (CVEs)</strong>
+              <small>OSV.dev advisories &amp; unpinned specs</small>
+            </span>
+          </label>
+        </fieldset>
+
+        <details class="advanced-options">
+          <summary>Scan scope &amp; limits</summary>
+          <div class="advanced-grid">
+            <label class="inline-check">
+              <input type="checkbox" id="chk-private" checked>
+              Include private repos
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" id="chk-forks">
+              Include forks
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" id="chk-archived">
+              Include archived repos
+            </label>
+            <div class="field-compact">
+              <label for="repo-filter">Name filter (optional)</label>
+              <input id="repo-filter" type="text" placeholder="e.g. api-">
+            </div>
+            <div class="field-compact">
+              <label for="max-repos">Max repositories</label>
+              <input id="max-repos" type="number" min="1" max="200" value="50">
+            </div>
+            <div class="field-compact">
+              <label for="max-files">Max files per repo</label>
+              <input id="max-files" type="number" min="10" max="250" value="80">
+            </div>
+          </div>
+        </details>
+
+        <div class="form-actions">
+          <button type="submit" id="btn-start" class="btn btn-primary">Start security scan</button>
+          <span class="privacy-note">Secrets matched during scanning are masked before leaving the backend.</span>
+        </div>
+      </form>
+    </section>
+
+    <!-- Error banner -->
+    <section id="error-banner" class="alert alert-error" role="alert" hidden>
+      <div>
+        <strong id="error-title">Scan could not finish</strong>
+        <p id="error-message"></p>
+      </div>
+      <button type="button" id="btn-error-retry" class="btn btn-secondary btn-sm">Dismiss</button>
+    </section>
+
+    <!-- Progress panel -->
+    <section id="progress-panel" class="card progress-card" aria-live="polite" hidden>
+      <div class="progress-top">
+        <div>
+          <span class="status-dot" aria-hidden="true"></span>
+          <strong id="progress-phase">Authenticating with GitHub…</strong>
+          <p id="progress-detail" class="muted">Preparing repository list</p>
+        </div>
+        <div class="progress-actions">
+          <span id="rate-badge" class="pill pill-neutral" hidden></span>
+          <button type="button" id="btn-cancel" class="btn btn-secondary btn-sm">Cancel scan</button>
+        </div>
+      </div>
+
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
+        <div id="progress-bar" class="progress-fill"></div>
+      </div>
+
+      <div class="progress-stats">
+        <span><strong id="prog-repos">0 / 0</strong> repos scanned</span>
+        <span><strong id="prog-findings">0</strong> findings so far</span>
+        <span class="sev-inline critical">Critical: <strong id="prog-crit">0</strong></span>
+        <span class="sev-inline high">High: <strong id="prog-high">0</strong></span>
+        <span class="sev-inline medium">Medium: <strong id="prog-med">0</strong></span>
+      </div>
+    </section>
+
+    <!-- Warnings banner -->
+    <section id="warnings-panel" class="alert alert-warn" hidden>
+      <div>
+        <strong>Partial scan notices</strong>
+        <ul id="warnings-list"></ul>
+      </div>
+    </section>
+
+    <!-- Results dashboard -->
+    <section id="results-panel" hidden>
+      <div id="demo-banner" class="demo-banner" hidden>
+        <span><strong>Sample report:</strong> Showing mock repositories and redacted fake findings so you can explore the interface.</span>
+        <button type="button" id="btn-demo-connect" class="btn btn-secondary btn-sm">Scan my real repos</button>
+      </div>
+
+      <div class="results-header">
+        <div>
+          <h2>Security Report</h2>
+          <p id="report-meta" class="muted"></p>
+        </div>
+        <div class="export-actions">
+          <button type="button" id="btn-export-json" class="btn btn-secondary btn-sm">Export JSON</button>
+          <button type="button" id="btn-export-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+        </div>
+      </div>
+
+      <!-- KPI Strip -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Average repo score</span>
+          <div class="kpi-value-row">
+            <strong id="kpi-score" class="kpi-value">—</strong>
+            <span class="kpi-unit">/ 100</span>
+          </div>
+          <span id="kpi-score-note" class="kpi-note"></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Critical &amp; High findings</span>
+          <div class="kpi-value-row">
+            <strong id="kpi-urgent" class="kpi-value">0</strong>
+          </div>
+          <span id="kpi-urgent-note" class="kpi-note"></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Repositories scanned</span>
+          <div class="kpi-value-row">
+            <strong id="kpi-repos" class="kpi-value">0</strong>
+          </div>
+          <span id="kpi-repos-note" class="kpi-note"></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Total findings</span>
+          <div class="kpi-value-row">
+            <strong id="kpi-total" class="kpi-value">0</strong>
+          </div>
+          <span id="kpi-total-note" class="kpi-note"></span>
+        </div>
+      </div>
+
+      <!-- Clean state -->
+      <div id="clean-banner" class="card clean-card" hidden>
+        <div class="clean-icon" aria-hidden="true">✓</div>
+        <div>
+          <h3>No security issues detected</h3>
+          <p class="muted">
+            Every scanned file passed the enabled secret, pattern, hygiene, and dependency checks.
+            Note: automated pattern scanning is a strong baseline, not a substitute for branch protection, secret scanning alerts, and manual code review.
+          </p>
+        </div>
+      </div>
+
+      <!-- Repositories Table -->
+      <section class="card table-card" aria-labelledby="repos-heading">
+        <div class="card-head">
+          <h3 id="repos-heading">Repository overview</h3>
+          <span id="repos-count" class="muted"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th>Visibility</th>
+                <th class="num">Score</th>
+                <th class="num">Critical</th>
+                <th class="num">High</th>
+                <th class="num">Medium</th>
+                <th class="num">Low/Info</th>
+                <th class="num">Files</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="repos-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Findings explorer -->
+      <section class="card table-card" aria-labelledby="findings-heading">
+        <div class="card-head findings-head">
+          <div>
+            <h3 id="findings-heading">Findings</h3>
+            <span id="findings-count" class="muted"></span>
+          </div>
+          <div class="filters-bar">
+            <input id="filter-search" type="search" placeholder="Search file, rule, repo, snippet…" aria-label="Search findings">
+            <select id="filter-severity" aria-label="Filter by severity">
+              <option value="all">All severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+              <option value="info">Info</option>
+            </select>
+            <select id="filter-category" aria-label="Filter by category">
+              <option value="all">All categories</option>
+              <option value="secrets">Secrets</option>
+              <option value="patterns">Code patterns</option>
+              <option value="hygiene">Repo hygiene</option>
+              <option value="dependencies">Dependencies</option>
+            </select>
+            <select id="filter-repo" aria-label="Filter by repository">
+              <option value="all">All repositories</option>
+            </select>
+            <button type="button" id="btn-clear-filters" class="btn btn-secondary btn-sm" hidden>Clear filters</button>
+          </div>
+        </div>
+
+        <div id="findings-empty" class="empty-state" hidden>
+          <p id="findings-empty-text">No findings match the current filters.</p>
+          <button type="button" id="btn-empty-clear" class="btn btn-secondary btn-sm">Clear filters</button>
+        </div>
+
+        <div id="findings-list" class="findings-list"></div>
+        <div id="findings-more-wrap" class="more-wrap" hidden>
+          <button type="button" id="btn-load-more" class="btn btn-secondary btn-sm">Show more findings</button>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- Detail drawer -->
+  <aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-backdrop" id="drawer-backdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <div>
+          <span id="drawer-badges" class="badge-row"></span>
+          <h3 id="drawer-title">Finding details</h3>
+        </div>
+        <button type="button" id="btn-drawer-close" class="btn btn-secondary btn-sm" aria-label="Close details">Close</button>
+      </div>
+      <div class="drawer-body">
+        <dl class="detail-meta">
+          <div><dt>Repository</dt><dd id="d-repo"></dd></div>
+          <div><dt>Visibility</dt><dd id="d-visibility"></dd></div>
+          <div><dt>Rule ID</dt><dd id="d-rule"></dd></div>
+          <div><dt>Category</dt><dd id="d-category"></dd></div>
+          <div class="full"><dt>File &amp; line</dt><dd id="d-location"></dd></div>
+        </dl>
+
+        <div class="detail-section">
+          <h4>Matched snippet (redacted)</h4>
+          <pre id="d-snippet" class="code-box"></pre>
+        </div>
+
+        <div class="detail-section">
+          <h4>How to fix</h4>
+          <p id="d-rec" class="rec-box"></p>
+        </div>
+
+        <div class="drawer-footer">
+          <a id="d-link" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <footer class="footer">
+    <p>Runs locally on <code>127.0.0.1</code> with Python stdlib. Matched secrets are always redacted before display or export.</p>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
