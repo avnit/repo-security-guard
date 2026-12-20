@@ -784,9 +784,14 @@ def _build_demo_result() -> dict[str, Any]:
         },
     ]
 
+    core_keys = (
+        "repo", "visibility", "category", "severity", "rule_id",
+        "title", "file", "line", "snippet", "recommendation", "url",
+    )
     by_repo: dict[str, list[scanner.Finding]] = {}
     for f in findings:
-        by_repo.setdefault(f["repo"], []).append(scanner.Finding(**f))
+        obj = scanner.Finding(**{k: f.get(k) for k in core_keys})
+        by_repo.setdefault(f["repo"], []).append(obj)
 
     repos_raw = [
         ("payments-api", "octo-dev/payments-api", "public", "main", "TypeScript", "2026-12-18T11:20:00Z", 48, "scanned", ""),
@@ -812,8 +817,7 @@ def _build_demo_result() -> dict[str, Any]:
             "counts": scanner.summarize_findings(rf),
         })
     repos.sort(key=lambda x: (x["score"], -x["counts"]["total"]))
-    summary = scanner.summarize_findings([scanner.Finding(**f) for f in findings])
-    avg_score = round(sum(r["score"] for r in repos) / len(repos))
+    summary, avg_score = _summarize_all_findings(findings, repos)
     return {
         "account": "octo-dev (sample)",
         "is_demo": True,
