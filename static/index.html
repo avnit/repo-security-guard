@@ -1,230 +1,289 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Repo Security Guard — CodeMender &amp; GitHub Audit</title>
+  <link rel="stylesheet" href="/vendor/heroui.min.css">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="app-body">
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <!-- Sticky frosted HeroUI Navbar -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <path d="m9 12 2 2 4-4"/>
           </svg>
         </div>
         <div>
-          <h1>Repo Security Guard</h1>
-          <p class="subtitle">CodeMender MCP dashboard for owned GitHub repositories</p>
+          <div class="brand-title-row">
+            <h1>Repo Security Guard</h1>
+            <span class="chip chip--sm chip--soft chip--accent"><span class="chip__label">HeroUI v3</span></span>
+          </div>
+          <p class="subtitle">CodeMender MCP security dashboard for GitHub repositories</p>
         </div>
       </div>
 
-      <div class="topbar-meta">
-        <span class="badge-local" title="Server binds to 127.0.0.1 only; tokens stay in memory only">127.0.0.1 · Local only</span>
-        <button type="button" id="btn-new-scan" class="btn btn-ghost-light" hidden>New scan</button>
+      <div class="topbar-actions">
+        <span class="chip chip--sm chip--soft chip--success" title="Server binds to 127.0.0.1 only; tokens stay strictly in memory">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span class="chip__label">127.0.0.1 · Local</span>
+        </span>
+        <button type="button" id="btn-theme" class="button button--tertiary button--icon-only button--sm" aria-label="Switch to dark theme" title="Toggle light / dark theme">
+          <svg id="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg id="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+          </svg>
+        </button>
+        <button type="button" id="btn-new-scan" class="button button--primary button--sm" hidden>New scan</button>
       </div>
     </div>
   </header>
 
   <main id="main-content" class="container">
     <!-- Connection / Scan Setup -->
-    <section id="setup-panel" class="card setup-card" aria-labelledby="setup-heading">
-      <div class="setup-header">
-        <div>
-          <h2 id="setup-heading">Scan your GitHub repositories</h2>
-          <p class="muted">
-            Dispatches deep vulnerability scans via the <strong>CodeMender MCP Server</strong>
-            (from <code>avnit/Lab07-codemender-deploy-02</code>), with sandbox exploitability verification
-            (<code>cm_validate</code>) and auto-fix PRs (<code>cm_fix</code>). Tokens stay strictly in memory.
+    <section id="setup-panel" class="card card--default setup-card" aria-labelledby="setup-heading">
+      <div class="card__header setup-header">
+        <div class="setup-intro">
+          <span class="chip chip--sm chip--soft chip--accent eyebrow-chip">
+            <span class="chip__label">CodeMender MCP · Lab 07</span>
+          </span>
+          <h2 id="setup-heading" class="card__title hero-title">Audit every GitHub repo you own</h2>
+          <p class="card__description hero-desc">
+            Dispatch deep vulnerability scans via the <strong>CodeMender MCP Server</strong>
+            (from <code>avnit/Lab07-codemender-deploy-02</code>), verify exploitability in an isolated sandbox
+            (<code>cm_validate</code>), and generate fix pull requests (<code>cm_fix</code>).
+            Credentials remain strictly in memory for the current session.
           </p>
         </div>
-        <button type="button" id="btn-demo" class="btn btn-secondary">Load sample report</button>
+        <div class="setup-cta-side">
+          <button type="button" id="btn-demo" class="button button--secondary button--sm">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="5 3 19 12 5 21 5 3"/>
+            </svg>
+            Load sample report
+          </button>
+        </div>
       </div>
 
-      <form id="scan-form" novalidate>
-        <!-- Engine picker -->
-        <fieldset class="engine-tabs" role="radiogroup" aria-label="Scan engine">
-          <label class="engine-option">
-            <input type="radio" name="engine" value="codemender" id="engine-cm" checked>
-            <span>
-              <strong>CodeMender MCP</strong>
-              <small>Uses deployed <code>codemender-mcp</code> (<code>cm_find</code>, <code>cm_validate</code>, <code>cm_fix</code>)</small>
-            </span>
-          </label>
-          <label class="engine-option">
-            <input type="radio" name="engine" value="local" id="engine-local">
-            <span>
-              <strong>Built-in quick scanner</strong>
-              <small>Offline regex/hygiene/OSV fallback (no GCP required)</small>
-            </span>
-          </label>
-        </fieldset>
+      <div class="card__content">
+        <form id="scan-form" novalidate class="form-stack">
+          <!-- Engine selector -->
+          <fieldset class="engine-tabs" role="radiogroup" aria-label="Scan engine">
+            <label class="engine-option surface surface--secondary">
+              <input type="radio" name="engine" value="codemender" id="engine-cm" checked>
+              <div class="engine-icon accent-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 2 2 7l10 5 10-5-10-5z"/>
+                  <path d="m2 17 10 5 10-5"/>
+                  <path d="m2 12 10 5 10-5"/>
+                </svg>
+              </div>
+              <span class="engine-text">
+                <strong>CodeMender MCP</strong>
+                <small>Cloud Run / K8s SARIF scans, <code>cm_validate</code> &amp; auto-fix PRs</small>
+              </span>
+              <span class="chip chip--sm chip--soft chip--accent engine-tag"><span class="chip__label">Default</span></span>
+            </label>
 
-        <!-- CodeMender fields -->
-        <div id="cm-fields">
-          <div class="field-group">
-            <label for="cm-url-input">CodeMender MCP Server URL</label>
-            <div class="input-row">
-              <input
-                id="cm-url-input"
-                type="url"
-                autocomplete="off"
-                spellcheck="false"
-                placeholder="https://codemender-mcp-xxxx.run.app or http://localhost:8080"
-                aria-describedby="cm-url-help cm-health-msg"
-              >
-              <button type="button" id="btn-cm-test" class="btn btn-secondary">Test connection</button>
-              <button type="button" id="btn-cm-load" class="btn btn-secondary">Load existing findings</button>
-            </div>
-            <p id="cm-url-help" class="field-help">
-              Accepts your Cloud Run <code>codemender-mcp</code> URL or local port-forwarded endpoint (<code>/mcp</code> is appended automatically).
-            </p>
-            <p id="cm-health-msg" class="health-msg" role="status" hidden></p>
-          </div>
+            <label class="engine-option surface surface--secondary">
+              <input type="radio" name="engine" value="local" id="engine-local">
+              <div class="engine-icon neutral-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5"/>
+                  <line x1="12" y1="19" x2="20" y2="19"/>
+                </svg>
+              </div>
+              <span class="engine-text">
+                <strong>Built-in quick scanner</strong>
+                <small>Zero-GCP regex, hygiene &amp; OSV.dev dependency audit</small>
+              </span>
+            </label>
+          </fieldset>
 
-          <div class="two-col">
+          <!-- CodeMender fields -->
+          <div id="cm-fields" class="surface-box surface surface--secondary">
             <div class="field-group">
-              <label for="cm-token-input">CodeMender Auth Token (optional)</label>
+              <label class="field-label" for="cm-url-input">CodeMender MCP Server URL</label>
               <div class="input-row">
                 <input
-                  id="cm-token-input"
-                  type="password"
+                  id="cm-url-input"
+                  class="input"
+                  type="url"
                   autocomplete="off"
                   spellcheck="false"
-                  placeholder="CM_MCP_AUTH_TOKEN (leave blank if unauthenticated)"
+                  placeholder="https://codemender-mcp-xxxx.run.app or http://localhost:8080"
+                  aria-describedby="cm-url-help cm-health-msg"
                 >
-                <button type="button" id="btn-toggle-cm-token" class="btn btn-secondary" aria-label="Show CodeMender token">Show</button>
+                <button type="button" id="btn-cm-test" class="button button--secondary button--sm">Test connection</button>
+                <button type="button" id="btn-cm-load" class="button button--outline button--sm">Load existing findings</button>
+              </div>
+              <p id="cm-url-help" class="field-help">
+                Paste your Cloud Run <code>codemender-mcp</code> URL or local port-forwarded address (<code>/mcp</code> is appended automatically).
+              </p>
+              <p id="cm-health-msg" class="health-msg" role="status" hidden></p>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group no-mb">
+                <label class="field-label" for="cm-token-input">CodeMender Auth Token <span class="opt">(optional)</span></label>
+                <div class="input-row">
+                  <input
+                    id="cm-token-input"
+                    class="input"
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="CM_MCP_AUTH_TOKEN (blank if unauthenticated)"
+                  >
+                  <button type="button" id="btn-toggle-cm-token" class="button button--tertiary button--sm" aria-label="Show CodeMender token">Show</button>
+                </div>
+              </div>
+              <div class="field-group no-mb">
+                <label class="field-label" for="cm-repos-input">Target repositories <span class="opt">(optional if PAT set)</span></label>
+                <textarea
+                  id="cm-repos-input"
+                  class="textarea textarea--full-width"
+                  rows="2"
+                  spellcheck="false"
+                  placeholder="avnit/Lab07-codemender-deploy-02&#10;owner/another-repo"
+                ></textarea>
+                <p class="field-help">Leave blank to auto-discover all owned GitHub repos with your PAT.</p>
               </div>
             </div>
-            <div class="field-group">
-              <label for="cm-repos-input">Target repositories (optional if GitHub PAT is set)</label>
-              <textarea
-                id="cm-repos-input"
-                rows="2"
+          </div>
+
+          <!-- GitHub PAT -->
+          <div class="field-group">
+            <label class="field-label" for="token-input" id="token-label">GitHub Personal Access Token <span class="opt">(optional if target repos listed above)</span></label>
+            <div class="input-row">
+              <input
+                id="token-input"
+                class="input"
+                name="token"
+                type="password"
+                autocomplete="off"
                 spellcheck="false"
-                placeholder="avnit/Lab07-codemender-deploy-02&#10;owner/another-repo"
-              ></textarea>
-              <p class="field-help">Leave blank to auto-discover all owned GitHub repos using the PAT below.</p>
+                placeholder="github_pat_... or ghp_..."
+                aria-describedby="token-help token-error"
+              >
+              <button type="button" id="btn-toggle-token" class="button button--tertiary button--sm" aria-label="Show token">Show</button>
             </div>
+            <p id="token-help" class="field-help">
+              Fine-grained scope: <strong>Metadata: Read-only</strong> (plus <strong>Contents: Read-only</strong> for the built-in quick scanner).
+            </p>
+            <p id="token-error" class="field-error" role="alert" hidden></p>
           </div>
-        </div>
 
-        <!-- GitHub PAT -->
-        <div class="field-group">
-          <label for="token-input" id="token-label">GitHub Personal Access Token (optional if target repos listed above)</label>
-          <div class="input-row">
-            <input
-              id="token-input"
-              name="token"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="github_pat_... or ghp_..."
-              aria-describedby="token-help token-error"
-            >
-            <button type="button" id="btn-toggle-token" class="btn btn-secondary" aria-label="Show token">Show</button>
+          <!-- Local scanner check toggles -->
+          <fieldset id="local-checks" class="options-grid" hidden>
+            <legend class="field-label">Built-in quick scanner checks</legend>
+            <label class="check-tile surface surface--secondary">
+              <input type="checkbox" id="chk-secrets" checked>
+              <span>
+                <strong>Hardcoded secrets</strong>
+                <small>API keys, tokens, private keys, DB URLs (redacted)</small>
+              </span>
+            </label>
+            <label class="check-tile surface surface--secondary">
+              <input type="checkbox" id="chk-patterns" checked>
+              <span>
+                <strong>Risky code patterns</strong>
+                <small>eval/exec, SQL/shell injection, weak crypto, CORS *</small>
+              </span>
+            </label>
+            <label class="check-tile surface surface--secondary">
+              <input type="checkbox" id="chk-hygiene" checked>
+              <span>
+                <strong>Repo hygiene</strong>
+                <small>.env, key files, missing .gitignore &amp; lockfiles</small>
+              </span>
+            </label>
+            <label class="check-tile surface surface--secondary">
+              <input type="checkbox" id="chk-deps" checked>
+              <span>
+                <strong>Dependencies (CVEs)</strong>
+                <small>OSV.dev advisories &amp; unpinned specs</small>
+              </span>
+            </label>
+          </fieldset>
+
+          <details class="advanced-options surface surface--secondary">
+            <summary>Scan scope &amp; limits</summary>
+            <div class="advanced-grid">
+              <label class="inline-check">
+                <input type="checkbox" id="chk-private" checked>
+                Include private repos
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" id="chk-forks">
+                Include forks
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" id="chk-archived">
+                Include archived repos
+              </label>
+              <div class="field-compact">
+                <label class="field-label" for="repo-filter">Name filter</label>
+                <input id="repo-filter" class="input input--full-width" type="text" placeholder="e.g. api-">
+              </div>
+              <div class="field-compact">
+                <label class="field-label" for="max-repos">Max repositories</label>
+                <input id="max-repos" class="input input--full-width" type="number" min="1" max="100" value="25">
+              </div>
+              <div class="field-compact" id="max-files-wrap" hidden>
+                <label class="field-label" for="max-files">Max files / repo (local)</label>
+                <input id="max-files" class="input input--full-width" type="number" min="10" max="250" value="80">
+              </div>
+            </div>
+          </details>
+
+          <div class="form-actions">
+            <button type="submit" id="btn-start" class="button button--primary button--lg">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              </svg>
+              <span id="btn-start-label">Run CodeMender scan</span>
+            </button>
+            <span class="privacy-note">Tokens are never written to disk, logged, or persisted in browser storage.</span>
           </div>
-          <p id="token-help" class="field-help">
-            Fine-grained scope: <strong>Metadata: Read-only</strong> (plus <strong>Contents: Read-only</strong> when using the built-in quick scanner).
-          </p>
-          <p id="token-error" class="field-error" role="alert" hidden></p>
-        </div>
-
-        <!-- Local scanner check toggles -->
-        <fieldset id="local-checks" class="options-grid" hidden>
-          <legend>Built-in quick scanner checks</legend>
-          <label class="check-tile">
-            <input type="checkbox" id="chk-secrets" checked>
-            <span>
-              <strong>Hardcoded secrets</strong>
-              <small>API keys, tokens, private keys, DB URLs (redacted)</small>
-            </span>
-          </label>
-          <label class="check-tile">
-            <input type="checkbox" id="chk-patterns" checked>
-            <span>
-              <strong>Risky code patterns</strong>
-              <small>eval/exec, SQL/shell injection, weak crypto, CORS *</small>
-            </span>
-          </label>
-          <label class="check-tile">
-            <input type="checkbox" id="chk-hygiene" checked>
-            <span>
-              <strong>Repo hygiene</strong>
-              <small>.env, key files, missing .gitignore &amp; lockfiles</small>
-            </span>
-          </label>
-          <label class="check-tile">
-            <input type="checkbox" id="chk-deps" checked>
-            <span>
-              <strong>Dependencies (CVEs)</strong>
-              <small>OSV.dev advisories &amp; unpinned specs</small>
-            </span>
-          </label>
-        </fieldset>
-
-        <details class="advanced-options">
-          <summary>Scan scope &amp; limits</summary>
-          <div class="advanced-grid">
-            <label class="inline-check">
-              <input type="checkbox" id="chk-private" checked>
-              Include private repos
-            </label>
-            <label class="inline-check">
-              <input type="checkbox" id="chk-forks">
-              Include forks
-            </label>
-            <label class="inline-check">
-              <input type="checkbox" id="chk-archived">
-              Include archived repos
-            </label>
-            <div class="field-compact">
-              <label for="repo-filter">Name filter (optional)</label>
-              <input id="repo-filter" type="text" placeholder="e.g. api-">
-            </div>
-            <div class="field-compact">
-              <label for="max-repos">Max repositories</label>
-              <input id="max-repos" type="number" min="1" max="100" value="25">
-            </div>
-            <div class="field-compact" id="max-files-wrap" hidden>
-              <label for="max-files">Max files per repo (local)</label>
-              <input id="max-files" type="number" min="10" max="250" value="80">
-            </div>
-          </div>
-        </details>
-
-        <div class="form-actions">
-          <button type="submit" id="btn-start" class="btn btn-primary">Run CodeMender scan</button>
-          <span class="privacy-note">Tokens are never written to disk, logged, or stored in browser storage.</span>
-        </div>
-      </form>
+        </form>
+      </div>
     </section>
 
-    <!-- Error banner -->
-    <section id="error-banner" class="alert alert-error" role="alert" hidden>
-      <div>
-        <strong id="error-title">Scan could not finish</strong>
-        <p id="error-message"></p>
+    <!-- Error alert -->
+    <section id="error-banner" class="alert alert--danger" role="alert" hidden>
+      <div class="alert__indicator" aria-hidden="true">!</div>
+      <div class="alert__content">
+        <strong id="error-title" class="alert__title">Scan could not finish</strong>
+        <p id="error-message" class="alert__description"></p>
       </div>
-      <button type="button" id="btn-error-retry" class="btn btn-secondary btn-sm">Dismiss</button>
+      <button type="button" id="btn-error-retry" class="button button--secondary button--sm">Dismiss</button>
     </section>
 
     <!-- Progress panel -->
-    <section id="progress-panel" class="card progress-card" aria-live="polite" hidden>
+    <section id="progress-panel" class="card card--default progress-card" aria-live="polite" hidden>
       <div class="progress-top">
-        <div>
-          <span class="status-dot" aria-hidden="true"></span>
-          <strong id="progress-phase">Connecting to CodeMender MCP…</strong>
-          <p id="progress-detail" class="muted">Preparing repository list</p>
+        <div class="progress-heading-wrap">
+          <span class="pulse-ring" aria-hidden="true"></span>
+          <div>
+            <strong id="progress-phase" class="progress-title">Connecting to CodeMender MCP…</strong>
+            <p id="progress-detail" class="card__description">Preparing repository list</p>
+          </div>
         </div>
         <div class="progress-actions">
-          <span id="rate-badge" class="pill pill-neutral" hidden></span>
-          <button type="button" id="btn-cancel" class="btn btn-secondary btn-sm">Cancel scan</button>
+          <span id="rate-badge" class="chip chip--sm chip--soft chip--default" hidden><span class="chip__label" id="rate-badge-text"></span></span>
+          <button type="button" id="btn-cancel" class="button button--danger-soft button--sm">Cancel scan</button>
         </div>
       </div>
 
@@ -241,58 +300,86 @@
       </div>
     </section>
 
-    <!-- Warnings banner -->
-    <section id="warnings-panel" class="alert alert-warn" hidden>
-      <div>
-        <strong>Partial scan notices</strong>
-        <ul id="warnings-list"></ul>
+    <!-- Warnings alert -->
+    <section id="warnings-panel" class="alert alert--warning" hidden>
+      <div class="alert__indicator" aria-hidden="true">▲</div>
+      <div class="alert__content">
+        <strong class="alert__title">Partial scan notices</strong>
+        <ul id="warnings-list" class="warnings-ul"></ul>
       </div>
     </section>
 
     <!-- Results dashboard -->
-    <section id="results-panel" hidden>
-      <div id="demo-banner" class="demo-banner" hidden>
-        <span><strong>Sample report:</strong> Showing mock repositories, redacted fake findings, and a sample CodeMender <code>CM-0001</code> patch preview.</span>
-        <button type="button" id="btn-demo-connect" class="btn btn-secondary btn-sm">Connect CodeMender</button>
+    <section id="results-panel" class="results-stack" hidden>
+      <div id="demo-banner" class="alert alert--accent demo-alert" hidden>
+        <div class="alert__indicator" aria-hidden="true">i</div>
+        <div class="alert__content">
+          <strong class="alert__title">Sample report preview</strong>
+          <p class="alert__description">Showing mock repositories, redacted fake findings, and a sample CodeMender <code>CM-0001</code> verified patch diff.</p>
+        </div>
+        <button type="button" id="btn-demo-connect" class="button button--primary button--sm">Connect CodeMender</button>
       </div>
 
       <div class="results-header">
         <div>
-          <h2>Security Report</h2>
-          <p id="report-meta" class="muted"></p>
+          <h2 class="results-title">Security Report</h2>
+          <p id="report-meta" class="card__description"></p>
         </div>
         <div class="export-actions">
-          <button type="button" id="btn-export-json" class="btn btn-secondary btn-sm">Export JSON</button>
-          <button type="button" id="btn-export-csv" class="btn btn-secondary btn-sm">Export CSV</button>
+          <button type="button" id="btn-export-json" class="button button--secondary button--sm">Export JSON</button>
+          <button type="button" id="btn-export-csv" class="button button--secondary button--sm">Export CSV</button>
         </div>
       </div>
 
-      <!-- KPI Strip -->
+      <!-- KPI Grid -->
       <div class="kpi-grid">
-        <div class="kpi-card">
-          <span class="kpi-label">Average repo score</span>
+        <div class="card card--default kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Average repo score</span>
+            <span class="kpi-icon kpi-icon-score" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </span>
+          </div>
           <div class="kpi-value-row">
             <strong id="kpi-score" class="kpi-value">—</strong>
             <span class="kpi-unit">/ 100</span>
           </div>
           <span id="kpi-score-note" class="kpi-note"></span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Critical &amp; High findings</span>
+
+        <div class="card card--default kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Critical &amp; High</span>
+            <span class="kpi-icon kpi-icon-danger" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            </span>
+          </div>
           <div class="kpi-value-row">
             <strong id="kpi-urgent" class="kpi-value">0</strong>
           </div>
           <span id="kpi-urgent-note" class="kpi-note"></span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Repositories scanned</span>
+
+        <div class="card card--default kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Repositories scanned</span>
+            <span class="kpi-icon kpi-icon-accent" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            </span>
+          </div>
           <div class="kpi-value-row">
             <strong id="kpi-repos" class="kpi-value">0</strong>
           </div>
           <span id="kpi-repos-note" class="kpi-note"></span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Total findings</span>
+
+        <div class="card card--default kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Total findings</span>
+            <span class="kpi-icon kpi-icon-muted" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            </span>
+          </div>
           <div class="kpi-value-row">
             <strong id="kpi-total" class="kpi-value">0</strong>
           </div>
@@ -300,22 +387,33 @@
         </div>
       </div>
 
+      <!-- Severity distribution bar -->
+      <section id="sev-bar-card" class="card card--default sev-bar-card" aria-label="Severity distribution" hidden>
+        <div class="sev-bar-head">
+          <span class="kpi-label">Severity breakdown</span>
+          <div id="sev-legend" class="sev-legend"></div>
+        </div>
+        <div id="sev-bar" class="sev-bar"></div>
+      </section>
+
       <!-- Clean state -->
-      <div id="clean-banner" class="card clean-card" hidden>
-        <div class="clean-icon" aria-hidden="true">✓</div>
-        <div>
-          <h3>No security issues detected</h3>
-          <p class="muted">
+      <div id="clean-banner" class="alert alert--success clean-alert" hidden>
+        <div class="alert__indicator" aria-hidden="true">✓</div>
+        <div class="alert__content">
+          <strong class="alert__title">No security issues detected</strong>
+          <p class="alert__description">
             Every scanned repository returned zero findings. Continue enforcing branch protection, secret scanning alerts, and regular CodeMender audits.
           </p>
         </div>
       </div>
 
       <!-- Repositories Table -->
-      <section class="card table-card" aria-labelledby="repos-heading">
+      <section class="card card--default table-card" aria-labelledby="repos-heading">
         <div class="card-head">
-          <h3 id="repos-heading">Repository overview</h3>
-          <span id="repos-count" class="muted"></span>
+          <div>
+            <h3 id="repos-heading" class="card__title">Repository overview</h3>
+            <span id="repos-count" class="card__description"></span>
+          </div>
         </div>
         <div class="table-scroll">
           <table class="data-table">
@@ -338,15 +436,15 @@
       </section>
 
       <!-- Findings explorer -->
-      <section class="card table-card" aria-labelledby="findings-heading">
+      <section class="card card--default table-card" aria-labelledby="findings-heading">
         <div class="card-head findings-head">
           <div>
-            <h3 id="findings-heading">Findings</h3>
-            <span id="findings-count" class="muted"></span>
+            <h3 id="findings-heading" class="card__title">Findings</h3>
+            <span id="findings-count" class="card__description"></span>
           </div>
           <div class="filters-bar">
-            <input id="filter-search" type="search" placeholder="Search file, rule, repo, snippet…" aria-label="Search findings">
-            <select id="filter-severity" aria-label="Filter by severity">
+            <input id="filter-search" class="input filter-search" type="search" placeholder="Search file, rule, repo, snippet…" aria-label="Search findings">
+            <select id="filter-severity" class="input filter-select" aria-label="Filter by severity">
               <option value="all">All severities</option>
               <option value="critical">Critical</option>
               <option value="high">High</option>
@@ -354,7 +452,7 @@
               <option value="low">Low</option>
               <option value="info">Info</option>
             </select>
-            <select id="filter-category" aria-label="Filter by category">
+            <select id="filter-category" class="input filter-select" aria-label="Filter by category">
               <option value="all">All categories</option>
               <option value="codemender">CodeMender</option>
               <option value="secrets">Secrets</option>
@@ -362,21 +460,21 @@
               <option value="hygiene">Repo hygiene</option>
               <option value="dependencies">Dependencies</option>
             </select>
-            <select id="filter-repo" aria-label="Filter by repository">
+            <select id="filter-repo" class="input filter-select" aria-label="Filter by repository">
               <option value="all">All repositories</option>
             </select>
-            <button type="button" id="btn-clear-filters" class="btn btn-secondary btn-sm" hidden>Clear filters</button>
+            <button type="button" id="btn-clear-filters" class="button button--tertiary button--sm" hidden>Clear filters</button>
           </div>
         </div>
 
         <div id="findings-empty" class="empty-state" hidden>
           <p id="findings-empty-text">No findings match the current filters.</p>
-          <button type="button" id="btn-empty-clear" class="btn btn-secondary btn-sm">Clear filters</button>
+          <button type="button" id="btn-empty-clear" class="button button--secondary button--sm">Clear filters</button>
         </div>
 
         <div id="findings-list" class="findings-list"></div>
         <div id="findings-more-wrap" class="more-wrap" hidden>
-          <button type="button" id="btn-load-more" class="btn btn-secondary btn-sm">Show more findings</button>
+          <button type="button" id="btn-load-more" class="button button--secondary button--sm">Show more findings</button>
         </div>
       </section>
     </section>
@@ -385,57 +483,59 @@
   <!-- Detail drawer -->
   <aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
-    <div class="drawer-panel">
+    <div class="drawer-panel surface surface--default">
       <div class="drawer-head">
         <div>
-          <span id="drawer-badges" class="badge-row"></span>
-          <h3 id="drawer-title">Finding details</h3>
+          <div id="drawer-badges" class="badge-row"></div>
+          <h3 id="drawer-title" class="drawer-title">Finding details</h3>
         </div>
-        <button type="button" id="btn-drawer-close" class="btn btn-secondary btn-sm" aria-label="Close details">Close</button>
+        <button type="button" id="btn-drawer-close" class="button button--tertiary button--sm" aria-label="Close details">Close</button>
       </div>
       <div class="drawer-body">
-        <dl class="detail-meta">
+        <dl class="detail-meta surface surface--secondary">
           <div><dt>Repository</dt><dd id="d-repo"></dd></div>
           <div><dt>Visibility</dt><dd id="d-visibility"></dd></div>
           <div><dt>Rule ID</dt><dd id="d-rule"></dd></div>
           <div><dt>Category</dt><dd id="d-category"></dd></div>
           <div id="d-cm-id-wrap" hidden><dt>Finding ID</dt><dd id="d-cm-id" class="mono"></dd></div>
           <div id="d-cm-status-wrap" hidden><dt>CodeMender status</dt><dd id="d-cm-status"></dd></div>
-          <div class="full"><dt>File &amp; line</dt><dd id="d-location"></dd></div>
+          <div class="full"><dt>File &amp; line</dt><dd id="d-location" class="mono"></dd></div>
         </dl>
 
         <div class="detail-section">
           <h4>Details / matched snippet</h4>
-          <pre id="d-snippet" class="code-box"></pre>
+          <pre id="d-snippet" class="code-box mono"></pre>
         </div>
 
         <div id="d-patch-wrap" class="detail-section" hidden>
           <h4>CodeMender generated patch (diff)</h4>
-          <pre id="d-patch" class="code-box"></pre>
+          <div id="d-patch" class="diff-box mono" aria-label="Unified diff patch"></div>
         </div>
 
         <div class="detail-section">
           <h4>How to fix</h4>
-          <p id="d-rec" class="rec-box"></p>
+          <div class="alert alert--accent rec-alert">
+            <p id="d-rec" class="alert__description"></p>
+          </div>
         </div>
 
         <div id="d-cm-actions" class="cm-actions" hidden>
-          <button type="button" id="btn-cm-validate" class="btn btn-secondary btn-sm">Validate exploitability</button>
-          <button type="button" id="btn-cm-fix" class="btn btn-primary btn-sm">Generate fix PR</button>
-          <button type="button" id="btn-cm-refresh" class="btn btn-secondary btn-sm">Refresh</button>
+          <button type="button" id="btn-cm-validate" class="button button--secondary button--sm">Validate exploitability</button>
+          <button type="button" id="btn-cm-fix" class="button button--primary button--sm">Generate fix PR</button>
+          <button type="button" id="btn-cm-refresh" class="button button--tertiary button--sm">Refresh</button>
         </div>
         <p id="d-cm-feedback" class="field-help" role="status" hidden></p>
 
         <div class="drawer-footer">
-          <a id="d-link" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
-          <a id="d-pr-link" class="btn btn-secondary btn-sm" href="#" target="_blank" rel="noopener noreferrer" hidden>View fix PR</a>
+          <a id="d-link" class="button button--primary button--sm" href="#" target="_blank" rel="noopener noreferrer">Open on GitHub</a>
+          <a id="d-pr-link" class="button button--secondary button--sm" href="#" target="_blank" rel="noopener noreferrer" hidden>View fix PR</a>
         </div>
       </div>
     </div>
   </aside>
 
   <footer class="footer">
-    <p>Runs locally on <code>127.0.0.1</code> with Python stdlib. Powered by CodeMender MCP (<code>avnit/Lab07-codemender-deploy-02</code>) with optional offline quick scanner.</p>
+    <p>Runs locally on <code>127.0.0.1</code> with Python stdlib · Styled with <strong>HeroUI v3</strong> · CodeMender MCP (<code>avnit/Lab07-codemender-deploy-02</code>)</p>
   </footer>
 
   <script type="module" src="/app.js"></script>

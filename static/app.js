@@ -7,7 +7,6 @@ const state = {
   visibleLimit: 50,
   lastFocused: null,
   activeFinding: null,
-  // Kept strictly in memory for the current session only (never localStorage)
   cmUrl: "",
   cmToken: "",
 };
@@ -28,6 +27,38 @@ function make(tag, attrs = {}, children = []) {
     node.append(typeof child === "string" ? document.createTextNode(child) : child);
   }
   return node;
+}
+
+function chip(label, color = "default", extraClass = "") {
+  return make("span", { class: `chip chip--sm chip--soft chip--${color} ${extraClass}`.trim() }, [
+    make("span", { class: "chip__label", text: label }),
+  ]);
+}
+
+function severityColor(sev) {
+  return (
+    {
+      critical: "danger",
+      high: "warning",
+      medium: "warning",
+      low: "accent",
+      info: "default",
+    }[String(sev || "").toLowerCase()] || "default"
+  );
+}
+
+function statusChipColor(status) {
+  const s = String(status || "").toUpperCase();
+  if (s === "VERIFIED") return "danger";
+  if (s === "FIXED" || s === "PATCHED") return "success";
+  if (s === "FALSE_POSITIVE") return "default";
+  return "warning";
+}
+
+function visibilityColor(vis) {
+  if (vis === "public") return "warning";
+  if (vis === "private") return "default";
+  return "default";
 }
 
 function safeHref(url) {
@@ -60,6 +91,16 @@ function scoreClass(score) {
   if (score >= 85) return "score-good";
   if (score >= 60) return "score-warn";
   return "score-bad";
+}
+
+function toggleTheme() {
+  const html = document.documentElement;
+  const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+  html.setAttribute("data-theme", next);
+  const isDark = next === "dark";
+  el("icon-moon").hidden = isDark;
+  el("icon-sun").hidden = !isDark;
+  el("btn-theme").setAttribute("aria-label", isDark ? "Switch to light theme" : "Switch to dark theme");
 }
 
 function showError(title, message) {
@@ -103,10 +144,12 @@ function syncEngineUI() {
   el("cm-fields").hidden = !isCm;
   el("local-checks").hidden = isCm;
   el("max-files-wrap").hidden = isCm;
-  el("btn-start").textContent = isCm ? "Run CodeMender scan" : "Start quick scan";
-  el("token-label").textContent = isCm
-    ? "GitHub Personal Access Token (optional if target repos listed above)"
-    : "GitHub Personal Access Token";
+  el("btn-start-label").textContent = isCm ? "Run CodeMender scan" : "Start quick scan";
+  const lbl = el("token-label");
+  lbl.replaceChildren(
+    "GitHub Personal Access Token ",
+    isCm ? make("span", { class: "opt", text: "(optional if target repos listed above)" }) : null
+  );
 }
 
 function setScanningUI(active) {
@@ -141,6 +184,39 @@ function renderWarnings(warnings) {
     list.append(make("li", { text: w }));
   }
   panel.hidden = false;
+}
+
+function renderSeverityBar(summary) {
+  const card = el("sev-bar-card");
+  const bar = el("sev-bar");
+  const legend = el("sev-legend");
+  bar.replaceChildren();
+  legend.replaceChildren();
+  const total = summary.total || 0;
+  if (total === 0) {
+    card.hidden = true;
+    return;
+  }
+  const defs = [
+    ["critical", "Critical", "var(--sev-crit)"],
+    ["high", "High", "var(--sev-high)"],
+    ["medium", "Medium", "var(--sev-med)"],
+    ["low", "Low", "var(--sev-low)"],
+    ["info", "Info", "var(--sev-info)"],
+  ];
+  for (const [key, label, color] of defs) {
+    const count = summary[key] || 0;
+    if (count > 0) {
+      const pct = (count / total) * 100;
+      const seg = make("div", { class: `sev-seg-${key}`, title: `${label}: ${count}` });
+      seg.style.width = `${pct}%`;
+      bar.append(seg);
+    }
+    const dot = make("span", { class: "legend-dot" });
+    dot.style.background = color;
+    legend.append(make("span", { class: "legend-item" }, [dot, `${label}: ${count}`]));
+  }
+  card.hidden = false;
 }
 
 function renderReposTable(repos) {
@@ -178,7 +254,7 @@ function renderReposTable(repos) {
       counts.total > 0
         ? make("button", {
             type: "button",
-            class: "btn btn-secondary btn-sm",
+            class: "button button--secondary button--sm",
             text: `View ${counts.total}`,
             onclick: () => {
               el("filter-repo").value = r.full_name;
@@ -187,13 +263,13 @@ function renderReposTable(repos) {
             },
           })
         : r.status === "scanned" || r.status === "loaded"
-          ? make("span", { class: "pill pill-pass", text: "Clean" })
-          : make("span", { class: "pill pill-neutral", text: r.status });
+          ? chip("Clean", "success")
+          : chip(r.status, "default");
 
     tbody.append(
       make("tr", {}, [
         make("td", { class: "repo-cell" }, [nameNode, make("span", { class: "repo-sub", text: subText })]),
-        make("td", {}, [make("span", { class: `pill pill-${r.visibility || "neutral"}`, text: r.visibility || "unknown" })]),
+        make("td", {}, [chip(r.visibility || "unknown", visibilityColor(r.visibility))]),
         make("td", { class: `num ${scoreClass(r.score)}` }, [make("strong", { text: r.score })]),
         make("td", { class: "num", text: counts.critical || 0 }),
         make("td", { class: "num", text: counts.high || 0 }),
@@ -214,12 +290,16 @@ function populateRepoFilter(repos) {
   }
 }
 
-function statusPillClass(status) {
-  const s = String(status || "").toUpperCase();
-  if (s === "VERIFIED") return "pill-critical";
-  if (s === "FIXED" || s === "PATCHED") return "pill-pass";
-  if (s === "FALSE_POSITIVE") return "pill-neutral";
-  return "pill-high";
+function renderDiff(container, patchText) {
+  container.replaceChildren();
+  for (const line of String(patchText || "").split("\n")) {
+    let cls = "diff-line";
+    if (line.startsWith("+++") || line.startsWith("---")) cls += " diff-meta";
+    else if (line.startsWith("@@")) cls += " diff-hunk";
+    else if (line.startsWith("+")) cls += " diff-add";
+    else if (line.startsWith("-")) cls += " diff-del";
+    container.append(make("span", { class: cls, text: line || " " }));
+  }
 }
 
 function openDrawer(finding, triggerEl) {
@@ -228,11 +308,11 @@ function openDrawer(finding, triggerEl) {
 
   const badges = el("drawer-badges");
   badges.replaceChildren(
-    make("span", { class: `pill pill-${finding.severity}`, text: finding.severity }),
-    make("span", { class: "pill pill-neutral", text: categoryLabel(finding.category) })
+    chip(finding.severity, severityColor(finding.severity)),
+    chip(categoryLabel(finding.category), "default")
   );
   if (finding.status) {
-    badges.append(make("span", { class: `pill ${statusPillClass(finding.status)}`, text: finding.status }));
+    badges.append(chip(finding.status, statusChipColor(finding.status)));
   }
 
   el("drawer-title").textContent = finding.title;
@@ -252,7 +332,7 @@ function openDrawer(finding, triggerEl) {
 
   const hasPatch = Boolean(finding.patch);
   el("d-patch-wrap").hidden = !hasPatch;
-  el("d-patch").textContent = finding.patch || "";
+  if (hasPatch) renderDiff(el("d-patch"), finding.patch);
 
   const canActOnCm = hasCmId && Boolean(state.cmUrl) && !(state.report && state.report.is_demo);
   el("d-cm-actions").hidden = !canActOnCm;
@@ -361,10 +441,10 @@ function renderFindingsList() {
     const loc = f.line ? `${f.file}:${f.line}` : f.file;
     const metaChildren = [
       make("span", { text: f.repo }),
-      make("span", { class: "pill pill-neutral", text: categoryLabel(f.category) }),
+      chip(categoryLabel(f.category), "default"),
     ];
     if (f.status) {
-      metaChildren.push(make("span", { class: `pill ${statusPillClass(f.status)}`, text: f.status }));
+      metaChildren.push(chip(f.status, statusChipColor(f.status)));
     }
     metaChildren.push(make("span", { class: "finding-file mono", title: loc, text: loc }));
 
@@ -376,13 +456,13 @@ function renderFindingsList() {
         onclick: (ev) => openDrawer(f, ev.currentTarget),
       },
       [
-        make("div", {}, [make("span", { class: `pill pill-${f.severity}`, text: f.severity })]),
+        make("div", {}, [chip(f.severity, severityColor(f.severity))]),
         make("div", { class: "finding-main" }, [
           make("span", { class: "finding-title", text: f.title }),
           make("div", { class: "finding-meta" }, metaChildren),
           f.snippet ? make("pre", { class: "finding-snippet mono", text: f.snippet }) : null,
         ]),
-        make("span", { class: "btn btn-secondary btn-sm", text: "Details" }),
+        make("span", { class: "button button--secondary button--sm", text: "Details" }),
       ]
     );
     list.append(row);
@@ -470,6 +550,7 @@ function renderReport(report, warnings = []) {
 
   el("clean-banner").hidden = (summary.total || 0) > 0 || report.repos.length === 0;
 
+  renderSeverityBar(summary);
   renderWarnings(warnings);
   renderReposTable(report.repos);
   populateRepoFilter(report.repos);
@@ -498,7 +579,7 @@ function updateProgressView(snap) {
   const rateBadge = el("rate-badge");
   if (typeof snap.rate_remaining === "number") {
     rateBadge.hidden = false;
-    rateBadge.textContent = `GitHub quota: ${snap.rate_remaining}`;
+    el("rate-badge-text").textContent = `GitHub quota: ${snap.rate_remaining}`;
   } else {
     rateBadge.hidden = true;
   }
@@ -672,7 +753,6 @@ async function startScan(ev) {
     return;
   }
 
-  // Local built-in quick scanner
   if (token.length < 12) {
     setTokenError("Enter a valid GitHub Personal Access Token (at least 12 characters).");
     el("token-input").focus();
@@ -790,6 +870,7 @@ function togglePwd(inputId, btnId, showLabel, hideLabel) {
 }
 
 function bindEvents() {
+  el("btn-theme").addEventListener("click", toggleTheme);
   el("engine-cm").addEventListener("change", syncEngineUI);
   el("engine-local").addEventListener("change", syncEngineUI);
   el("scan-form").addEventListener("submit", startScan);
